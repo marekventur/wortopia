@@ -11,6 +11,9 @@ permissions:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    # The secrets live in this environment, not on the repository, and only
+    # main may deploy to it: a workflow run from any other branch gets none.
+    environment: production
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
