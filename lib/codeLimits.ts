@@ -105,3 +105,41 @@ function alertNewAddressCapOncePerDay(db: Database.Database): void {
     "wortopia.de: signup code cap reached",
   );
 }
+
+/**
+ * How many wrong codes an address, or an IP, may type.
+ *
+ * Each code allows five attempts (api/auth/verify), but asking again issues a
+ * fresh code with a fresh allowance, so on their own those five do not limit
+ * guessing at all: request, guess five times, repeat, and any account falls to
+ * a script in about a million requests. These limits count failures across
+ * codes. Past either one, verify turns away even the right code, or the script
+ * would simply keep going until it hit it.
+ *
+ * The cost is that someone can lock an address out for a day by typing wrong
+ * codes for it. That is the trade every lockout makes; the per-IP limit at
+ * least makes it take more than one machine.
+ */
+export const FAILED_PER_ADDRESS_DAY = { max: 20, minutes: 24 * 60 };
+export const FAILED_PER_IP_HOUR = { max: 30, minutes: 60 };
+
+/** Which failure limit, if any, this address or IP has reached. Null means check the code. */
+export function verifyBlocked(db: Database.Database, email: string, ip: string | null): string | null {
+  const count = (where: string, ...args: unknown[]) =>
+    (db.prepare(`SELECT COUNT(*) AS c FROM code_failures WHERE ${where}`).get(...args) as { c: number }).c;
+  const within = "failed_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)";
+
+  if (count(`email = ? AND ${within}`, email, since(FAILED_PER_ADDRESS_DAY.minutes)) >= FAILED_PER_ADDRESS_DAY.max) {
+    return `address already had ${FAILED_PER_ADDRESS_DAY.max} wrong code(s) in 24 hours`;
+  }
+  if (ip && count(`ip = ? AND ${within}`, ip, since(FAILED_PER_IP_HOUR.minutes)) >= FAILED_PER_IP_HOUR.max) {
+    return `IP ${ip} already had ${FAILED_PER_IP_HOUR.max} wrong code(s) in an hour`;
+  }
+  return null;
+}
+
+/** Records one wrong code, and drops failures too old to count for anything. */
+export function recordVerifyFailure(db: Database.Database, email: string, ip: string | null): void {
+  db.prepare("INSERT INTO code_failures (email, ip) VALUES (?, ?)").run(email, ip);
+  db.prepare("DELETE FROM code_failures WHERE failed_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-2 days')").run();
+}

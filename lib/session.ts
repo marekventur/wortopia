@@ -21,6 +21,10 @@ const COOKIE_MAX_AGE_SECONDS = 400 * 24 * 60 * 60;
 
 export const sessionCookie = createCookie("wortopia_session", {
   httpOnly: true,
+  // Never sent over plain http in production, where a forced http:// request
+  // on a hostile network would otherwise carry it before the https redirect.
+  // Development runs on http://localhost, so the flag would lock it out there.
+  secure: process.env.NODE_ENV === "production",
   sameSite: "lax",
   path: "/",
   maxAge: COOKIE_MAX_AGE_SECONDS,

@@ -23,7 +23,7 @@ export async function action({ request }: Route.ActionArgs) {
 
   // Login on the old site was player name + password, so the name is what
   // people reach for first. The field used to be type="email", which meant the
-  // browser refused to submit "asteramie" and nothing ever reached the server —
+  // browser refused to submit a bare player name and nothing ever reached the server —
   // the only trace it left anywhere was the occasional "gibt es da noch einen
   // Zugang?" email. Those attempts now arrive here, get counted, and are told
   // what to type instead.

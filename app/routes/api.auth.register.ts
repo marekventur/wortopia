@@ -4,6 +4,7 @@ import { verifyVerifyToken, generateSessionToken, sessionExpiry } from "../../li
 import { sessionCookie, createSession } from "../../lib/session.js";
 import { claimAccount, isClaimable } from "../../lib/claims.js";
 import { getDb } from "../../lib/db.js";
+import { usernameProblem } from "../../lib/username.js";
 
 export async function action({ request }: Route.ActionArgs) {
   const form = await request.formData();
@@ -22,14 +23,9 @@ export async function action({ request }: Route.ActionArgs) {
     return data({ error: "Der Verifizierungslink ist abgelaufen. Bitte starte den Vorgang erneut." }, { status: 400 });
   }
 
-  if (username.length < 4 || username.length > 15) {
-    return data({ error: "Der Name muss zwischen 4 und 15 Zeichen lang sein." }, { status: 400 });
-  }
-  if (/\s/.test(username)) {
-    return data({ error: "Der Name darf keine Leerzeichen enthalten." }, { status: 400 });
-  }
-  if (/^guest_/i.test(username)) {
-    return data({ error: "Dieser Name ist nicht erlaubt." }, { status: 400 });
+  const nameProblem = usernameProblem(username);
+  if (nameProblem) {
+    return data({ error: nameProblem }, { status: 400 });
   }
 
   const db = getDb();

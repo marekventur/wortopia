@@ -272,6 +272,19 @@ const SCHEMA = `
   CREATE INDEX IF NOT EXISTS code_sends_ip      ON code_sends (ip, sent_at);
   CREATE INDEX IF NOT EXISTS code_sends_sent_at ON code_sends (sent_at);
 
+  -- Every wrong login code, kept for two days. The per-code allowance
+  -- (email_codes.attempts) starts again with each new code, so on its own it
+  -- does not bound guessing; these rows do, across codes (lib/codeLimits.ts).
+  CREATE TABLE IF NOT EXISTS code_failures (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    email     TEXT NOT NULL,
+    -- Bucketed like code_sends.ip; NULL when the request did not come through Caddy.
+    ip        TEXT,
+    failed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  );
+  CREATE INDEX IF NOT EXISTS code_failures_email ON code_failures (email, failed_at);
+  CREATE INDEX IF NOT EXISTS code_failures_ip    ON code_failures (ip, failed_at);
+
   -- UTC days on which the cap on codes to new addresses tripped, one row each.
   -- Makes the Pushover alert once a day rather than once a request, and doubles
   -- as the record of when it happened. Kept: it only grows on attack days.

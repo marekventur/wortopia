@@ -126,6 +126,39 @@ try {
     /neuesten Email/.test(stale.data?.error ?? ""),
     JSON.stringify(stale.data),
   );
+
+  // The attack: ask for a code, guess five times, ask again. Each new code
+  // brings a fresh allowance of five, so only the count across codes stops it.
+  console.log(`${C.bold}guessing across fresh codes${C.reset}`);
+  const { FAILED_PER_ADDRESS_DAY } = await vite.ssrLoadModule("./lib/codeLimits.ts");
+  db.prepare("DELETE FROM code_failures").run();
+  const wrongFor = (c) => String((Number(c) + 1) % 1_000_000).padStart(6, "0");
+  let refusedAt = null;
+  for (let round = 0; round < 10 && refusedAt === null; round++) {
+    db.prepare("DELETE FROM email_codes WHERE email = ?").run(EMAIL);
+    await requestCode();
+    for (let i = 0; i < 5; i++) {
+      const r = await verify(wrongFor(row()?.code ?? "000000"));
+      if (r.init?.status === 429) { refusedAt = round * 5 + i; break; }
+    }
+  }
+  check(
+    `refused after ${FAILED_PER_ADDRESS_DAY.max} wrong codes, across codes`,
+    refusedAt === FAILED_PER_ADDRESS_DAY.max,
+    `refused at guess ${refusedAt}`,
+  );
+  db.prepare("DELETE FROM email_codes WHERE email = ?").run(EMAIL);
+  await requestCode();
+  const right = await verify(row().code);
+  check("even the right code is turned away", right.init?.status === 429, JSON.stringify(right.init));
+  check("and the code is not consumed", row() !== undefined);
+
+  console.log(`${C.bold}another address is unaffected${C.reset}`);
+  const OTHER = "zweite@example.de";
+  await post(requestRoute, { email: OTHER });
+  const otherCode = db.prepare("SELECT code FROM email_codes WHERE email = ?").get(OTHER).code;
+  const otherOk = await post(verifyRoute, { email: OTHER, code: otherCode });
+  check("logs in", otherOk.data?.ok !== false && otherOk.init?.status !== 429, JSON.stringify(otherOk.init));
 } finally {
   await vite.close();
   fs.rmSync(tmpDir, { recursive: true, force: true });
