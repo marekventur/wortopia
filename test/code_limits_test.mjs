@@ -1,0 +1,241 @@
+/**
+ * Limits on emailing login codes: per IP, per address per day, and the daily
+ * cap on addresses with no account.
+ *
+ * What matters beyond "the limit trips" is that a held-back request is
+ * indistinguishable from one that went out — same response, same effect on the
+ * one-a-minute limit — since anything else tells a bot which addresses have
+ * accounts. Runs standalone against a throwaway database, driving the route
+ * action directly (same pattern as login_code_test.mjs). No mail is sent:
+ * NODE_ENV=test makes sendOtpEmail a no-op, and fetch is stubbed so a Pushover
+ * call would be counted rather than made.
+ *
+ * Usage:
+ *   node test/code_limits_test.mjs
+ */
+
+import { createServer } from "vite";
+import path from "path";
+import fs from "fs";
+import os from "os";
+import { fileURLToPath } from "url";
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+
+const C = { reset: "\x1b[0m", green: "\x1b[32m", red: "\x1b[31m", bold: "\x1b[1m", dim: "\x1b[2m" };
+
+let passed = 0;
+let failed = 0;
+
+function check(name, condition, detail = "") {
+  if (condition) {
+    passed++;
+    console.log(`${C.green}  ok${C.reset} ${name}`);
+  } else {
+    failed++;
+    console.log(`${C.red}  FAIL${C.reset} ${name}${detail ? ` ${C.dim}${detail}${C.reset}` : ""}`);
+  }
+}
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wortopia-limits-"));
+process.env.DATABASE_PATH = path.join(tmpDir, "test.db");
+process.env.NODE_ENV = "test";
+for (const key of ["COOKIE_SECRET", "GUEST_TOKEN_SECRET", "VERIFY_TOKEN_SECRET"]) {
+  process.env[key] ??= "test-secret-not-used-outside-tests";
+}
+// Belt and braces: no Mailgun credentials in this process, whatever the shell has.
+delete process.env.MAILGUN_API_KEY;
+delete process.env.MAILGUN_DOMAIN;
+// Set, so the only thing keeping Pushover quiet is the NODE_ENV guard.
+process.env.PUSHOVER_TOKEN = "test-token";
+process.env.PUSHOVER_USER = "test-user";
+
+const fetchCalls = [];
+globalThis.fetch = async (url) => {
+  fetchCalls.push(String(url));
+  return new Response("{}", { status: 200 });
+};
+
+const warnings = [];
+const realWarn = console.warn;
+console.warn = (...args) => {
+  warnings.push(args.join(" "));
+};
+
+const vite = await createServer({ root: ROOT, server: { middlewareMode: true }, appType: "custom" });
+
+try {
+  const dbModule = await vite.ssrLoadModule("./lib/db.ts");
+  const { clientIp, ipBucket } = await vite.ssrLoadModule("./lib/clientIp.ts");
+  const limits = await vite.ssrLoadModule("./lib/codeLimits.ts");
+  const { runCleanup } = await vite.ssrLoadModule("./lib/cleanup.ts");
+  const requestRoute = await vite.ssrLoadModule("./app/routes/api.auth.request.ts");
+
+  let db = dbModule.getDb();
+
+  const addAccount = (name, email) => {
+    const id = Number(db.prepare("INSERT INTO users (name) VALUES (?)").run(name).lastInsertRowid);
+    db.prepare("INSERT INTO user_emails (user_id, email) VALUES (?, ?)").run(id, email);
+  };
+
+  const requestCode = (email, ip) => {
+    const body = new FormData();
+    body.set("email", email);
+    const headers = ip ? { "x-forwarded-for": ip } : {};
+    return requestRoute.action({ request: new Request("http://test/", { method: "POST", body, headers }) });
+  };
+  const sends = (where = "1", ...args) =>
+    db.prepare(`SELECT COUNT(*) AS c FROM code_sends WHERE ${where}`).get(...args).c;
+  const codeRow = (email) => db.prepare("SELECT * FROM email_codes WHERE email = ?").get(email);
+  /** Moves every send (and the minute limit) into the past, as if time had passed. */
+  const rewind = (minutes) => {
+    db.prepare("UPDATE code_sends SET sent_at = strftime('%Y-%m-%dT%H:%M:%fZ', sent_at, ?)").run(`-${minutes} minutes`);
+    db.prepare("UPDATE email_codes SET sent_at = strftime('%Y-%m-%dT%H:%M:%fZ', sent_at, ?)").run(`-${minutes} minutes`);
+  };
+  const reset = () => {
+    db.prepare("DELETE FROM code_sends").run();
+    db.prepare("DELETE FROM email_codes").run();
+    db.prepare("DELETE FROM code_cap_alerts").run();
+    warnings.length = 0;
+  };
+  const shape = (res) => JSON.stringify({ status: res.init?.status ?? 200, data: res.data });
+
+  // ---------------------------------------------------------------- client IP
+  console.log(`${C.bold}reading the client address${C.reset}`);
+  const req = (xff) => new Request("http://test/", xff ? { headers: { "x-forwarded-for": xff } } : {});
+  check("from Caddy's header", clientIp(req("203.0.113.7")) === "203.0.113.7");
+  check("rightmost entry wins over anything the client prepended", clientIp(req("6.6.6.6, 203.0.113.7")) === "203.0.113.7");
+  check("null without the header", clientIp(req()) === null);
+  check("IPv4 is its own bucket", ipBucket("203.0.113.7") === "203.0.113.7");
+  check("IPv4-mapped IPv6 is the IPv4 address", ipBucket("::ffff:203.0.113.7") === "203.0.113.7");
+  check(
+    "IPv6 is limited per /64",
+    ipBucket("2a01:4f8:1c1a:a523::1") === "2a01:4f8:1c1a:a523::/64" &&
+      ipBucket("2a01:04f8:1c1a:a523:dead:beef:0:1") === "2a01:4f8:1c1a:a523::/64",
+    `${ipBucket("2a01:4f8:1c1a:a523::1")} / ${ipBucket("2a01:04f8:1c1a:a523:dead:beef:0:1")}`,
+  );
+  check("compressed IPv6 expands before truncating", ipBucket("2a01:4f8::1") === "2a01:4f8:0:0::/64", ipBucket("2a01:4f8::1"));
+
+  // Accounts, so the per-IP and per-address cases are not also counted
+  // against the cap on new addresses.
+  const players = Array.from({ length: 25 }, (_, i) => `spieler${i}@example.de`);
+  players.forEach((email, i) => addAccount(`Spieler${i}`, email));
+
+  // ---------------------------------------------------------------- per IP
+  console.log(`${C.bold}per IP: ${limits.PER_IP_SHORT.max} in ${limits.PER_IP_SHORT.minutes} minutes${C.reset}`);
+  reset();
+  const IP = "198.51.100.1";
+  for (let i = 0; i < limits.PER_IP_SHORT.max; i++) await requestCode(players[i], IP);
+  check("the first five are emailed", sends("ip = ?", IP) === 5, String(sends("ip = ?", IP)));
+  const real = await requestCode(players[20], "198.51.100.99");
+  const held = await requestCode(players[5], IP);
+  check("the sixth gets the same answer as a real send", shape(held) === shape(real), `${shape(held)} vs ${shape(real)}`);
+  check("but is not emailed", sends("email = ?", players[5]) === 0);
+  check("a code is still issued for it, as for a real send", /^\d{6}$/.test(codeRow(players[5])?.code ?? ""));
+  check("and a warning is logged", warnings.some(w => w.includes("NOT emailed") && w.includes(IP)), warnings.join(" | "));
+  const tooSoon = await requestCode(players[5], IP);
+  check("pressing again inside the minute: told to wait, as after a real send", tooSoon.init?.status === 429);
+  await requestCode(players[6], "198.51.100.2");
+  check("another IP is unaffected", sends("email = ?", players[6]) === 1);
+  const sameV6 = ["2001:db8:1:2::1", "2001:db8:1:2::2", "2001:db8:1:2::3", "2001:db8:1:2::4", "2001:db8:1:2::5", "2001:db8:1:2:ffff::6"];
+  for (let i = 0; i < sameV6.length; i++) await requestCode(players[10 + i], sameV6[i]);
+  check("IPv6 addresses in one /64 share an allowance", sends("ip = ?", "2001:db8:1:2::/64") === 5);
+
+  console.log(`${C.bold}per IP: ${limits.PER_IP_DAY.max} a day${C.reset}`);
+  reset();
+  let n = 0;
+  for (let round = 0; round < 4; round++) {
+    for (let i = 0; i < 5; i++) await requestCode(players[n++ % players.length], IP);
+    rewind(limits.PER_IP_SHORT.minutes + 1);
+  }
+  check("20 over an afternoon are all emailed", sends("ip = ?", IP) === 20, String(sends("ip = ?", IP)));
+  await requestCode(players[24], IP);
+  check("the 21st is not", sends("ip = ?", IP) === 20);
+  rewind(24 * 60);
+  await requestCode(players[24], IP);
+  check("a day later the IP may send again", sends("ip = ?", IP) === 21);
+
+  // ---------------------------------------------------------------- per address
+  console.log(`${C.bold}per address: ${limits.PER_ADDRESS_DAY.max} a day${C.reset}`);
+  reset();
+  const target = players[0];
+  for (let i = 0; i < limits.PER_ADDRESS_DAY.max; i++) {
+    await requestCode(target, `192.0.2.${i + 1}`);
+    rewind(2);
+  }
+  check("five codes to one address are emailed", sends("email = ?", target) === 5);
+  const code = codeRow(target).code;
+  const sixth = await requestCode(target, "192.0.2.100");
+  check("the sixth, from a fresh IP, is not", sends("email = ?", target) === 5);
+  check("answered as a resend, like any other press", sixth.data?.ok === true && sixth.data?.resent === true, shape(sixth));
+  check("the code in their inbox stays the code", codeRow(target).code === code);
+  rewind(24 * 60);
+  await requestCode(target, "192.0.2.101");
+  check("the next day it is emailed again", sends("email = ?", target) === 6);
+
+  // ---------------------------------------------------------------- new addresses
+  console.log(`${C.bold}global: ${limits.NEW_ADDRESSES_PER_DAY} new addresses a day${C.reset}`);
+  reset();
+  const stranger = (i) => `fremd${i}@example.org`;
+  for (let i = 0; i < limits.NEW_ADDRESSES_PER_DAY; i++) await requestCode(stranger(i), `10.0.${i}.1`);
+  check("the first 30 are emailed", sends("new_address = 1") === 30, String(sends("new_address = 1")));
+  const realNew = await requestCode(stranger(100), "10.1.0.1");
+  check("the 31st is not", sends("email = ?", stranger(100)) === 0);
+  check("answered like a first send", shape(realNew) === JSON.stringify({ status: 200, data: { ok: true, resent: false } }), shape(realNew));
+  check("warning logged", warnings.some(w => w.includes("daily cap")), warnings.join(" | "));
+  check("alert recorded for today", db.prepare("SELECT COUNT(*) c FROM code_cap_alerts WHERE day = date('now')").get().c === 1);
+  await requestCode(stranger(101), "10.1.0.2");
+  await requestCode(stranger(102), "10.1.0.3");
+  check("only one alert however often it trips", db.prepare("SELECT COUNT(*) c FROM code_cap_alerts").get().c === 1);
+  await requestCode(players[3], "10.1.0.4");
+  check("existing players still get their codes", sends("email = ?", players[3]) === 1);
+  check("no Pushover call outside production", fetchCalls.length === 0, fetchCalls.join(", "));
+
+  console.log(`${C.bold}the alert in production${C.reset}`);
+  // codeSendBlocked() directly, not the route, so production mode cannot reach
+  // Mailgun; fetch is the stub above.
+  db.prepare("DELETE FROM code_cap_alerts").run();
+  process.env.NODE_ENV = "production";
+  try {
+    const trip = () => limits.codeSendBlocked(db, { email: stranger(200), ip: "10.2.0.1", hasAccount: false });
+    trip();
+    trip();
+    await new Promise(r => setTimeout(r, 10));
+  } finally {
+    process.env.NODE_ENV = "test";
+  }
+  check(
+    "one Pushover message for two trips",
+    fetchCalls.length === 1 && fetchCalls[0] === "https://api.pushover.net/1/messages.json",
+    fetchCalls.join(", "),
+  );
+
+  console.log(`${C.bold}the counters survive a restart${C.reset}`);
+  dbModule.closeDb();
+  db = dbModule.getDb();
+  await requestCode(stranger(103), "10.1.0.5");
+  check("still capped after reopening the database", sends("email = ?", stranger(103)) === 0);
+
+  console.log(`${C.bold}the cap is per UTC day${C.reset}`);
+  db.prepare("UPDATE code_sends SET sent_at = strftime('%Y-%m-%dT%H:%M:%fZ', sent_at, '-1 day')").run();
+  await requestCode(stranger(104), "10.1.0.6");
+  check("yesterday's sends no longer count", sends("email = ?", stranger(104)) === 1);
+
+  // ---------------------------------------------------------------- cleanup
+  console.log(`${C.bold}cleanup${C.reset}`);
+  db.prepare("UPDATE code_sends SET sent_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-3 days') WHERE email = ?").run(stranger(0));
+  const before = sends();
+  runCleanup();
+  check("records older than two days are dropped", sends() === before - 1 && sends("email = ?", stranger(0)) === 0);
+  check("recent ones are kept", sends("email = ?", stranger(104)) === 1);
+} finally {
+  console.warn = realWarn;
+  await vite.close();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+}
+
+console.log(
+  `\n${passed} passed, ${failed} failed` +
+    (failed === 0 ? ` ${C.green}${C.bold}ALL OK${C.reset}` : ` ${C.red}${C.bold}FAILURES${C.reset}`),
+);
+process.exit(failed === 0 ? 0 : 1);

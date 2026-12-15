@@ -1,0 +1,42 @@
+# Dependencies
+node_modules/
+
+# Build
+build/
+.react-router/
+
+# Data
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.json
+
+# Env
+.env
+.env.local
+.env.*.local
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# PM2
+.pm2/
+
+# Local notes
+todo.md
+feedback-emails/
+
+# TypeScript build info
+*.tsbuildinfo
