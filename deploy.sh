@@ -18,8 +18,14 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-echo "=== Verify before deploy ==="
-./verify.sh
+# The workflow verifies in its own step, before any secret is in the
+# environment, and sets SKIP_VERIFY=1 here: verify.sh runs `npm ci`, and a
+# dependency's install script would otherwise run with every production secret
+# readable in its environment.
+if [[ "${SKIP_VERIFY:-}" != "1" ]]; then
+  echo "=== Verify before deploy ==="
+  ./verify.sh
+fi
 
 if [[ ! -f "$CONFIG_FILE" ]]; then
   echo "ERROR: $CONFIG_FILE not found in $SCRIPT_DIR"

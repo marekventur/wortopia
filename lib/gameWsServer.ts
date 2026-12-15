@@ -37,6 +37,42 @@ function send(ws: WebSocket, frame: OutgoingFrame) {
  * Returns a map of WebSocket servers keyed by path (e.g. "/ws/game/4").
  * Each path carries both game events and size-namespaced chat.
  */
+/**
+ * Limits on what one connection may send. Anyone with a guest cookie can open a
+ * socket, and guest cookies are free, so none of this can rely on accounts.
+ *
+ * The largest legitimate frame is a proposal with a description, well under
+ * 4 KB; ws would otherwise accept frames of up to 100 MiB.
+ */
+const MAX_FRAME_BYTES = 16 * 1024;
+/** A 5×5 board has 25 tiles; nothing longer can be a word on it. */
+const MAX_GUESS_LENGTH = 30;
+const MAX_PROPOSAL_WORD_LENGTH = 40;
+const MAX_PROPOSAL_TEXT_LENGTH = 1000;
+
+/**
+ * Token bucket: `burst` frames at once, refilled at `perSecond`. Sized well
+ * above what a fast typist sends, so only scripts ever reach the limit.
+ */
+function rateLimiter(burst: number, perSecond: number): () => boolean {
+  let tokens = burst;
+  let last = Date.now();
+  return () => {
+    const now = Date.now();
+    tokens = Math.min(burst, tokens + ((now - last) / 1000) * perSecond);
+    last = now;
+    if (tokens < 1) return false;
+    tokens -= 1;
+    return true;
+  };
+}
+
+const optionalText = (value: unknown, max: number): string | null | undefined => {
+  if (value === undefined || value === null) return null;
+  const text = String(value);
+  return text.length > max ? undefined : text;
+};
+
 export function createGameWsServer(): Map<string, WebSocketServer> {
   const gameServer = getGameServer();
   const chatServer = getChatServer();
@@ -44,7 +80,7 @@ export function createGameWsServer(): Map<string, WebSocketServer> {
   const servers = new Map<string, WebSocketServer>();
 
   for (const size of SIZES) {
-    const wss = new WebSocketServer({ noServer: true });
+    const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
     servers.set(`/ws/game/${size}`, wss);
 
     // Size-level: release held proposals when the round transitions to cooldown.
@@ -57,6 +93,15 @@ export function createGameWsServer(): Map<string, WebSocketServer> {
     gameServer.on(`update:${size}`, onSizeUpdate);
 
     wss.on("connection", async (ws, req) => {
+      // Without a listener, a socket error is an unhandled 'error' event and
+      // takes the whole process down, every player with it. Any client can
+      // cause one: a frame over MAX_FRAME_BYTES, invalid UTF-8, a bad opcode.
+      // ws closes the socket itself; all that is needed here is to not crash.
+      // Attached first, before the await below, since a frame can arrive then.
+      ws.on("error", (err) => {
+        console.warn(`[GameWsServer] socket error, connection closed: ${err.message}`);
+      });
+
       // Identify connecting user
       const cookieHeader = req.headers.cookie ?? "";
       const mockRequest = new Request("http://localhost", {
@@ -141,7 +186,16 @@ export function createGameWsServer(): Map<string, WebSocketServer> {
 
       // ── Incoming messages ─────────────────────────────────────────────────────
 
+      // Per connection: one budget for every frame, and tighter ones for the
+      // frames that cost something beyond this process (chat goes to every
+      // player, enrich calls spielwoerter.de, proposals end up in its queue).
+      const anyFrame = rateLimiter(40, 10);
+      const chatFrame = rateLimiter(5, 0.5);
+      const enrichFrame = rateLimiter(5, 1);
+      const proposalFrame = rateLimiter(10, 1 / 20);
+
       ws.on("message", async (data) => {
+        if (!anyFrame()) return;
         let frame: IncomingFrame;
         try {
           frame = JSON.parse(data.toString());
@@ -151,7 +205,7 @@ export function createGameWsServer(): Map<string, WebSocketServer> {
 
         if (frame.type === "guess") {
           const word = String(frame.word ?? "").trim().toUpperCase();
-          if (!word) return;
+          if (!word || word.length > MAX_GUESS_LENGTH) return;
           const response = gameServer.guess(word, size as GameSize, userId, username);
           send(ws, {
             type: "guess_result",
@@ -167,13 +221,18 @@ export function createGameWsServer(): Map<string, WebSocketServer> {
 
         if (frame.type === "chat_message") {
           const text = String(frame.message ?? "").trim();
-          if (text) chatServer.addMessage(userId, username, text, size);
+          if (text && chatFrame()) chatServer.addMessage(userId, username, text, size);
           return;
         }
 
         if (frame.type === "propose_word") {
           const word = String(frame.word ?? "").trim().toLowerCase();
-          if (!word) return;
+          if (!word || word.length > MAX_PROPOSAL_WORD_LENGTH) return;
+          const description = optionalText(frame.description, MAX_PROPOSAL_TEXT_LENGTH);
+          const base = optionalText(frame.base, MAX_PROPOSAL_WORD_LENGTH);
+          const reason = optionalText(frame.reason, MAX_PROPOSAL_TEXT_LENGTH);
+          if (description === undefined || base === undefined || reason === undefined) return;
+          if (!proposalFrame()) return;
           try {
             const phase = gameServer.getInitialPayload(size as GameSize, userId).current_round?.state;
             const held = phase === "ongoing";
@@ -182,11 +241,11 @@ export function createGameWsServer(): Map<string, WebSocketServer> {
               username,
               word,
               frame.action,
-              frame.description ?? null,
-              frame.base ?? null,
+              description,
+              base,
               size,
               held,
-              frame.reason ?? null,
+              reason,
             );
           } catch (err) {
             console.error("[GameWsServer] propose_word failed:", err);
@@ -196,7 +255,11 @@ export function createGameWsServer(): Map<string, WebSocketServer> {
 
         if (frame.type === "enrich_word") {
           const word = String(frame.word ?? "").trim().toLowerCase();
-          if (!word) return;
+          if (!word || word.length > MAX_PROPOSAL_WORD_LENGTH) return;
+          if (!enrichFrame()) {
+            send(ws, { type: "enrich_result", word, description: null, base: null });
+            return;
+          }
           const apiKey = process.env.SPIELWOERTER_API_KEY ?? "";
           try {
             const resp = await fetch(`${SPIELWOERTER_ENRICH_URL}/${encodeURIComponent(word)}`, {

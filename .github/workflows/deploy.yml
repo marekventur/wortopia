@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -84,5 +87,6 @@ jobs:
           ssh -i "$key_file" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$DEPLOY_KNOWN_HOSTS_FILE" "$DEPLOY_HOST" \
             "umask 077 && f=/var/www/wortopia-new/.env.production.local && cat > \$f && if id -u wortopia-new >/dev/null 2>&1; then chown root:wortopia-new \$f && chmod 640 \$f; else chown root:root \$f && chmod 600 \$f; fi" < "$env_file"
 
-          ./deploy.sh "$key_file"
+          # Already verified above, without secrets in the environment.
+          SKIP_VERIFY=1 ./deploy.sh "$key_file"
           # Key file and env file are on the ephemeral runner; no need to delete

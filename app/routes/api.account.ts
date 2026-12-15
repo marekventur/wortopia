@@ -2,6 +2,7 @@ import { data } from "react-router";
 import type { Route } from "./+types/api.account";
 import { getSessionUser } from "../../lib/session.js";
 import { getDb } from "../../lib/db.js";
+import { usernameProblem } from "../../lib/username.js";
 
 export async function action({ request }: Route.ActionArgs) {
   const user = await getSessionUser(request);
@@ -14,7 +15,14 @@ export async function action({ request }: Route.ActionArgs) {
   const team = String(form.get("team") ?? "").trim() || null;
   const db = getDb();
 
-  // Check name uniqueness if changed
+  // Check the rules and uniqueness only if changed: imported accounts may carry
+  // names from the old site that predate the rules.
+  if (name && name !== user.name) {
+    const nameProblem = usernameProblem(name);
+    if (nameProblem) {
+      return data({ error: nameProblem }, { status: 400 });
+    }
+  }
   if (name && name.toLowerCase() !== user.name.toLowerCase()) {
     const existing = db.prepare("SELECT id FROM users WHERE name = ? AND id != ? COLLATE NOCASE").get(name, user.id);
     if (existing) {

@@ -3,6 +3,8 @@ import type { Route } from "./+types/api.auth.verify";
 import { codesMatch, signVerifyToken, maskEmail } from "../../lib/auth.js";
 import { createSession, sessionCookie } from "../../lib/session.js";
 import { getDb } from "../../lib/db.js";
+import { clientIp, ipBucket } from "../../lib/clientIp.js";
+import { verifyBlocked, recordVerifyFailure } from "../../lib/codeLimits.js";
 
 const MAX_ATTEMPTS = 5;
 
@@ -29,6 +31,19 @@ export async function action({ request }: Route.ActionArgs) {
   }
 
   const db = getDb();
+  const rawIp = clientIp(request);
+  const ip = rawIp ? ipBucket(rawIp) : null;
+
+  // Checked before the code is looked at, so a script that has used up the
+  // allowance learns nothing more, not even from the right code.
+  const blocked = verifyBlocked(db, email, ip);
+  if (blocked) {
+    console.warn(`[auth] ${who} verify refused: ${blocked}`);
+    return data(
+      { error: "Zu viele Fehlversuche. Bitte versuche es später noch einmal." },
+      { status: 429 },
+    );
+  }
 
   const row = db
     .prepare("SELECT code, prev_code, sent_at, expires_at, attempts FROM email_codes WHERE email = ?")
@@ -70,6 +85,7 @@ export async function action({ request }: Route.ActionArgs) {
       : `code did not match (${shape}, last sent ${ageSeconds}s ago)`;
     console.log(`[auth] ${who} verify failed: ${why}, attempt ${row.attempts + 1}/${MAX_ATTEMPTS}`);
 
+    recordVerifyFailure(db, email, ip);
     const newAttempts = row.attempts + 1;
     if (newAttempts >= MAX_ATTEMPTS) {
       db.prepare("DELETE FROM email_codes WHERE email = ?").run(email);
