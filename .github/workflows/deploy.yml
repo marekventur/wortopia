@@ -38,6 +38,8 @@ jobs:
           MAILGUN_API_KEY: ${{ secrets.MAILGUN_API_KEY }}
           GCS_BACKUP_CREDENTIALS: ${{ secrets.GCS_BACKUP_CREDENTIALS }}
           SPIELWOERTER_API_KEY: ${{ secrets.SPIELWOERTER_API_KEY }}
+          HERALD_TOKEN: ${{ secrets.HERALD_TOKEN }}
+          HERALD_KEY: ${{ secrets.HERALD_KEY }}
           MAILGUN_DOMAIN: ${{ vars.MAILGUN_DOMAIN }}
           MAILGUN_FROM: ${{ vars.MAILGUN_FROM }}
           SITE_URL: ${{ vars.SITE_URL }}
@@ -68,7 +70,7 @@ jobs:
             COOKIE_SECRET GUEST_TOKEN_SECRET VERIFY_TOKEN_SECRET
             MAILGUN_API_KEY MAILGUN_DOMAIN MAILGUN_FROM
             SITE_URL GCS_BACKUP_CREDENTIALS GCS_BACKUP_BUCKET
-            SPIELWOERTER_API_KEY
+            SPIELWOERTER_API_KEY HERALD_TOKEN HERALD_KEY
           )
           env_file="$RUNNER_TEMP/env"
           : > "$env_file"

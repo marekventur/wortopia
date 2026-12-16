@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { pushover } from "./pushover.js";
+import { notify } from "./herald.js";
 
 /**
  * How many login codes may be emailed, and to whom.
@@ -98,12 +98,16 @@ function alertNewAddressCapOncePerDay(db: Database.Database): void {
     .prepare("SELECT COUNT(DISTINCT ip) AS c FROM code_sends WHERE new_address = 1 AND sent_at >= date('now')")
     .get() as { c: number }).c;
 
-  void pushover(
-    `${NEW_ADDRESSES_PER_DAY} login codes went to addresses without an account today ` +
+  void notify({
+    key: `code-cap-${new Date().toISOString().slice(0, 10)}`,
+    title: "wortopia.de: signup code cap reached",
+    body:
+      `${NEW_ADDRESSES_PER_DAY} login codes went to addresses without an account today ` +
       `(from ${ips} IP range(s)). Codes to new addresses are held back until 00:00 UTC, ` +
-      `so new players cannot sign up until then. Look for "[auth]" warnings in the pm2 log.`,
-    "wortopia.de: signup code cap reached",
-  );
+      "so new players cannot sign up until then. Look for `[auth]` warnings in the pm2 log.",
+    priority: "high",
+    group: "Alerts",
+  });
 }
 
 /**
