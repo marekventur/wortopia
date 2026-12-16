@@ -7,7 +7,7 @@
  * one-a-minute limit — since anything else tells a bot which addresses have
  * accounts. Runs standalone against a throwaway database, driving the route
  * action directly (same pattern as login_code_test.mjs). No mail is sent:
- * NODE_ENV=test makes sendOtpEmail a no-op, and fetch is stubbed so a Pushover
+ * NODE_ENV=test makes sendOtpEmail a no-op, and fetch is stubbed so a Herald
  * call would be counted rather than made.
  *
  * Usage:
@@ -46,14 +46,18 @@ for (const key of ["COOKIE_SECRET", "GUEST_TOKEN_SECRET", "VERIFY_TOKEN_SECRET"]
 // Belt and braces: no Mailgun credentials in this process, whatever the shell has.
 delete process.env.MAILGUN_API_KEY;
 delete process.env.MAILGUN_DOMAIN;
-// Set, so the only thing keeping Pushover quiet is the NODE_ENV guard.
-process.env.PUSHOVER_TOKEN = "test-token";
-process.env.PUSHOVER_USER = "test-user";
+// Set, so the only thing keeping Herald quiet is the NODE_ENV guard. The key
+// is a well-formed random one; requests go to the fetch stub below.
+process.env.HERALD_URL = "https://herald.test";
+process.env.HERALD_TOKEN = "test-token";
+process.env.HERALD_KEY = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
 
 const fetchCalls = [];
 globalThis.fetch = async (url) => {
   fetchCalls.push(String(url));
-  return new Response("{}", { status: 200 });
+  // Herald's client asks who its token belongs to before sealing an item.
+  const body = String(url).endsWith("/v1/whoami") ? { agent: "wortopia", read_all: false } : {};
+  return new Response(JSON.stringify(body), { status: 200 });
 };
 
 const warnings = [];
@@ -189,7 +193,7 @@ try {
   check("only one alert however often it trips", db.prepare("SELECT COUNT(*) c FROM code_cap_alerts").get().c === 1);
   await requestCode(players[3], "10.1.0.4");
   check("existing players still get their codes", sends("email = ?", players[3]) === 1);
-  check("no Pushover call outside production", fetchCalls.length === 0, fetchCalls.join(", "));
+  check("no Herald call outside production", fetchCalls.length === 0, fetchCalls.join(", "));
 
   console.log(`${C.bold}the alert in production${C.reset}`);
   // codeSendBlocked() directly, not the route, so production mode cannot reach
@@ -205,8 +209,9 @@ try {
     process.env.NODE_ENV = "test";
   }
   check(
-    "one Pushover message for two trips",
-    fetchCalls.length === 1 && fetchCalls[0] === "https://api.pushover.net/1/messages.json",
+    "one Herald item for two trips",
+    fetchCalls.filter(u => u.startsWith("https://herald.test/v1/items/")).length === 1 &&
+      fetchCalls.every(u => u.startsWith("https://herald.test/v1/")),
     fetchCalls.join(", "),
   );
 
