@@ -7,7 +7,7 @@
  * one-a-minute limit — since anything else tells a bot which addresses have
  * accounts. Runs standalone against a throwaway database, driving the route
  * action directly (same pattern as login_code_test.mjs). No mail is sent:
- * NODE_ENV=test makes sendOtpEmail a no-op, and fetch is stubbed so a Pushover
+ * NODE_ENV=test makes sendOtpEmail a no-op, and fetch is stubbed so a Herald
  * call would be counted rather than made.
  *
  * Usage:
