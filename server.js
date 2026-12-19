@@ -74,6 +74,12 @@ if (DEVELOPMENT) {
 } else {
   console.log("Starting production server");
 
+  // lib/ is TypeScript and is imported below at runtime, outside the Vite build.
+  // Registered here because the server starts plain `node server.js`, without a
+  // `--import tsx/esm` flag.
+  const { register } = await import("tsx/esm/api");
+  register();
+
   // Abort before serving anything if a secret would fall back to its public
   // development default.
   const { assertSecretsConfigured } = await import("./lib/secrets.js");
