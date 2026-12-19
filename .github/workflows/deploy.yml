@@ -8,6 +8,8 @@ on:
 permissions:
   contents: read
 
+concurrency: deploy
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -29,7 +31,7 @@ jobs:
 
       - name: Deploy
         env:
-          SSH_PRIVATE_KEY_CONTENT: ${{ secrets.SSH_PRIVATE_KEY }}
+          APP_DEPLOY_KEY: ${{ secrets.APP_DEPLOY_KEY }}
           # Secrets are masked in the log; vars are printed in full, so only
           # non-secret settings may live in vars.
           COOKIE_SECRET: ${{ secrets.COOKIE_SECRET }}
@@ -47,16 +49,14 @@ jobs:
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
           DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
         run: |
-          if [[ -z "$SSH_PRIVATE_KEY_CONTENT" ]]; then
-            echo "ERROR: SSH_PRIVATE_KEY secret is not set"
+          if [[ -z "$APP_DEPLOY_KEY" ]]; then
+            echo "ERROR: APP_DEPLOY_KEY secret is not set"
             exit 1
           fi
           key_file="$RUNNER_TEMP/deploy-key"
-          printf '%s\n' "$SSH_PRIVATE_KEY_CONTENT" > "$key_file"
+          printf '%s\n' "$APP_DEPLOY_KEY" > "$key_file"
           chmod 600 "$key_file"
 
-          # The server's host key is pinned, not trusted on first use: every
-          # runner is fresh, so accept-new would trust any key, every time.
           if [[ -z "$DEPLOY_HOST" || -z "$DEPLOY_KNOWN_HOSTS" ]]; then
             echo "ERROR: DEPLOY_HOST and DEPLOY_KNOWN_HOSTS variables must be set"
             exit 1
@@ -64,8 +64,8 @@ jobs:
           export DEPLOY_KNOWN_HOSTS_FILE="$RUNNER_TEMP/known_hosts"
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$DEPLOY_KNOWN_HOSTS_FILE"
 
-          # Write .env.production.local on the server. Every key is required:
-          # a missing one fails the deploy rather than blanking it in prod.
+          # The app's .env.production.local, installed with the release.
+          # Every key is required: a missing one fails the deploy rather than blanking it in prod.
           ENV_KEYS=(
             COOKIE_SECRET GUEST_TOKEN_SECRET VERIFY_TOKEN_SECRET
             MAILGUN_API_KEY MAILGUN_DOMAIN MAILGUN_FROM
@@ -81,17 +81,6 @@ jobs:
             fi
             printf '%s=%s\n' "$k" "${!k}" >> "$env_file"
           done
-          # The app runs as its own system user, wortopia-new (see
-          # post_deploy.sh). Once that user exists, the file must stay readable
-          # to it (root:wortopia-new 640): this step runs before verify, rsync
-          # and post_deploy.sh, and if any of those fails the file would
-          # otherwise stay root-only, so the next restart of the app (a crash,
-          # a reboot) would come up without its secrets. Before the user
-          # exists (the first deploy), root-only (600) as before;
-          # post_deploy.sh then sets the group.
-          ssh -i "$key_file" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$DEPLOY_KNOWN_HOSTS_FILE" "$DEPLOY_HOST" \
-            "umask 077 && f=/var/www/wortopia-new/.env.production.local && cat > \$f && if id -u wortopia-new >/dev/null 2>&1; then chown root:wortopia-new \$f && chmod 640 \$f; else chown root:root \$f && chmod 600 \$f; fi" < "$env_file"
-
           # Already verified above, without secrets in the environment.
-          SKIP_VERIFY=1 ./deploy.sh "$key_file"
+          DEPLOY_ENV_FILE="$env_file" SKIP_VERIFY=1 ./deploy.sh "$key_file"
           # Key file and env file are on the ephemeral runner; no need to delete

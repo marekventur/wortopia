@@ -56,17 +56,21 @@ to spielwoerter.de only happen with `NODE_ENV=production`.
 
 ## Deployment
 
-Pushing to `main` deploys (`.github/workflows/deploy.yml`). The workflow
-writes `.env.production.local` on the server from the repository's Actions
-secrets and variables, then runs `deploy.sh`, which rsyncs the code to
-`/var/www/<NAME>` (see `app.config`) and runs `post_deploy.sh` there:
-`npm ci`, build, and a pm2 start or reload.
+Pushing to `main` deploys (`.github/workflows/deploy.yml`). `deploy.sh` uploads
+the code, sends `.env.production.local`, made from the repository's Actions
+secrets and variables, and asks the server for a release: it builds the app,
+copies it to `/var/www/<NAME>` (see `app.config`), restarts it in pm2 and checks
+that it answers.
+
+The deploy key can do only that, for this app only. Nothing from this repository
+runs as root on the server, and the build sees neither the live data nor the
+secrets, so it must not need them.
 
 The server and its host key come from the Actions variables `DEPLOY_HOST` and
 `DEPLOY_KNOWN_HOSTS`; nothing about the server is hardcoded here.
 
 **The app does not run as root.** pm2 starts it as its own system user, named
-after `NAME` (pm2 `uid`/`gid` in `ecosystem.config.cjs`). `post_deploy.sh`
+after `NAME` (pm2 `uid`/`gid`). The server
 creates that user and sets ownership on every deploy:
 
 | What | Owner and mode | The app can |

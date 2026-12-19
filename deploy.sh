@@ -1,27 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Deploy to VPS: rsync this repo to /var/www/<NAME>, then run post_deploy.sh there.
-# Usage: DEPLOY_HOST=root@<server> ./deploy.sh [path-to-ssh-private-key]
+# Deploy to VPS: upload this repo, then ask the server to build and release it.
+# Usage: ./deploy.sh [path-to-ssh-private-key]
 #   Or set SSH_PRIVATE_KEY (or DEPLOY_SSH_KEY) with the key path.
-#   DEPLOY_KNOWN_HOSTS_FILE, if set, pins the server's host key; without it
-#   the first connection trusts whatever key the server presents.
-# Called by GitHub Action; key and host come from its secrets and variables.
+# Called by GitHub Action; key is typically passed as secret.
 
 CONFIG_FILE="app.config"
-VPS_HOST="${DEPLOY_HOST:-}"
-if [[ -z "$VPS_HOST" ]]; then
-  echo "ERROR: set DEPLOY_HOST (e.g. root@example.com)"
-  exit 1
-fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
 # The workflow verifies in its own step, before any secret is in the
 # environment, and sets SKIP_VERIFY=1 here: verify.sh runs `npm ci`, and a
-# dependency's install script would otherwise run with every production secret
-# readable in its environment.
+# dependency's install script could otherwise read every production secret.
 if [[ "${SKIP_VERIFY:-}" != "1" ]]; then
   echo "=== Verify before deploy ==="
   ./verify.sh
@@ -32,12 +24,19 @@ if [[ ! -f "$CONFIG_FILE" ]]; then
   exit 1
 fi
 
-# NAME from config (lines starting with # are ignored)
-NAME=$(grep -E '^NAME=' "$CONFIG_FILE" | cut -d= -f2-)
-if [[ -z "$NAME" ]]; then
+# shellcheck source=/dev/null
+source "$CONFIG_FILE"
+
+if [[ -z "${NAME:-}" ]]; then
   echo "ERROR: NAME not found in $CONFIG_FILE"
   exit 1
 fi
+
+if [[ -z "${DEPLOY_HOST:-}" || -z "${DEPLOY_KNOWN_HOSTS_FILE:-}" ]]; then
+  echo "ERROR: set DEPLOY_HOST (root@<server>) and DEPLOY_KNOWN_HOSTS_FILE (its pinned host key)"
+  exit 1
+fi
+VPS_HOST="$DEPLOY_HOST"
 
 # SSH key: first argument, or env SSH_PRIVATE_KEY, or DEPLOY_SSH_KEY
 SSH_KEY="${1:-${SSH_PRIVATE_KEY:-${DEPLOY_SSH_KEY:-}}}"
@@ -50,26 +49,34 @@ if [[ ! -f "$SSH_KEY" ]]; then
   exit 1
 fi
 
-RSYNC_DEST="$VPS_HOST:/var/www/$NAME"
-if [[ -n "${DEPLOY_KNOWN_HOSTS_FILE:-}" ]]; then
-  SSH_OPTS=(-i "$SSH_KEY" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$DEPLOY_KNOWN_HOSTS_FILE")
-else
-  SSH_OPTS=(-i "$SSH_KEY" -o StrictHostKeyChecking=accept-new)
-fi
+SSH_OPTS=(-i "$SSH_KEY" -o IdentitiesOnly=yes)
+# The server's host key is pinned, not trusted on first use: every CI runner is
+# fresh, so accept-new would trust any server.
+SSH_OPTS+=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$DEPLOY_KNOWN_HOSTS_FILE")
+SSH_OPTS+=(-p "${DEPLOY_PORT:-22}")
 
-echo "=== Deploying to $RSYNC_DEST ==="
-rsync -avz --delete --chown=root:root \
+# The deploy key is restricted on the server to `app-deploy $NAME` (vps-setup,
+# app-deploy/). It can upload into this app's staging directory, which is what
+# "/" means below, and ask for a release. Nothing here runs as root there.
+echo "=== Uploading $NAME ==="
+rsync -rlptz --delete \
   -e "ssh ${SSH_OPTS[*]}" \
-  --exclude node_modules \
-  --exclude .git \
-  --exclude build \
-  --exclude data \
-  --exclude .react-router \
+  --exclude /node_modules \
+  --exclude /.git \
+  --exclude /build \
+  --exclude /data \
+  --exclude /.react-router \
   --exclude ".env*" \
   --exclude "*.log" \
-  . "$RSYNC_DEST"
+  . "$VPS_HOST:/"
 
-echo "=== Running post_deploy.sh on VPS ==="
-ssh "${SSH_OPTS[@]}" "$VPS_HOST" "cd /var/www/$NAME && chmod +x post_deploy.sh && ./post_deploy.sh"
+# The app's env file, if the workflow made one. The server checks it against the
+# checksum and puts it in place with the release below.
+if [[ -n "${DEPLOY_ENV_FILE:-}" ]]; then
+  echo "=== Sending the env file ==="
+  ssh "${SSH_OPTS[@]}" "$VPS_HOST" "env $(sha256sum < "$DEPLOY_ENV_FILE" | cut -d' ' -f1)" < "$DEPLOY_ENV_FILE"
+fi
 
+echo "=== Releasing $NAME ==="
+ssh "${SSH_OPTS[@]}" "$VPS_HOST" release
 echo "=== Deploy finished ==="
