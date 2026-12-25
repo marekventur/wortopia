@@ -346,7 +346,16 @@ assert(r5.result === "not_on_field",      `"QQQQQ" not on field`);
 section("GameServer (live events)");
 
 info("Creating GameServer and waiting for tick events…");
-const gs = new GameServer();
+// The test words come from the field of the round that was current at startup
+// (roundId, above). On the real clock that round can end before the guesses
+// below, and its words are then not on the field any more: about one run in
+// fifty failed that way. So this server's clock starts 60 s into that round and
+// runs in real time from there, which leaves two minutes of play for a section
+// that takes a few seconds. Ticks still fire on real timers.
+const LIVE_OFFSET_MS = 60 * 1000;
+const liveStartedAt = Date.now();
+const liveNow = () => roundId * 210 * 1000 + LIVE_OFFSET_MS + (Date.now() - liveStartedAt);
+const gs = new GameServer({ now: liveNow });
 await gs.init();
 
 let tickCount4 = 0;
@@ -389,27 +398,27 @@ if (testWords4.length >= 2) {
   const resp1 = gs.guess(w1.toUpperCase(), 4, guestUser, guestName);
   info(`Guess "${w1}": ${resp1.result} (+${resp1.points} pts)`);
   assert(
-    resp1.result === "correct" || resp1.result === "cooldown",
-    `First guess "${w1}" → correct or cooldown (got: ${resp1.result})`,
+    resp1.result === "correct",
+    `First guess "${w1}" → correct (got: ${resp1.result})`,
   );
 
   const resp2 = gs.guess(w1.toUpperCase(), 4, guestUser, guestName);
   assert(
-    resp2.result === "duplicate" || resp2.result === "cooldown",
-    `Second guess "${w1}" → duplicate or cooldown (got: ${resp2.result})`,
+    resp2.result === "duplicate",
+    `Second guess "${w1}" → duplicate (got: ${resp2.result})`,
   );
 
   const resp3 = gs.guess(w2.toUpperCase(), 4, guestUser, guestName);
   info(`Guess "${w2}": ${resp3.result} (+${resp3.points} pts)`);
   assert(
-    resp3.result === "correct" || resp3.result === "cooldown",
-    `Second word "${w2}" → correct or cooldown`,
+    resp3.result === "correct",
+    `Second word "${w2}" → correct (got: ${resp3.result})`,
   );
 
   const respQ = gs.guess("QQQQQ", 4, guestUser, guestName);
   assert(
-    respQ.result === "not_on_field" || respQ.result === "cooldown",
-    `"QQQQQ" → not_on_field or cooldown`,
+    respQ.result === "not_on_field",
+    `"QQQQQ" → not_on_field (got: ${respQ.result})`,
   );
 }
 
