@@ -24,11 +24,16 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "20"
+          # The version production runs.
+          node-version: "22"
           cache: "npm"
 
       - name: Verify
         run: ./verify.sh
+
+      # Every suite but ws_test, which needs a running dev server.
+      - name: Test
+        run: npm test
 
   deploy:
     needs: verify

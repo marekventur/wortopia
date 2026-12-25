@@ -1,0 +1,33 @@
+name: Test
+
+# Pull requests only: pushes to main are tested by the deploy workflow before
+# it deploys. No secrets here, and none are needed: every suite brings its own
+# database and stubs the network. Runs from outside contributors wait for a
+# maintainer's approval (repository setting), and `pull_request`, unlike
+# `pull_request_target`, never hands a fork's code this repository's secrets.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Verify
+        run: ./verify.sh
+
+      - name: Test
+        run: npm test
