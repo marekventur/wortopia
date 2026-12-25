@@ -33,8 +33,11 @@ has nothing to score until the word list has synced from spielwoerter.de.
 | `npm run build` | Production build |
 | `npm run start` | Run the production server |
 | `npm run typecheck` | Route types + type check |
+| `npm test` | Every test suite (CI runs this before each deploy) |
 
-Tests live in `test/` and run with plain Node, e.g. `node test/game_test.mjs`.
+Tests live in `test/` and run with plain Node, each against its own throwaway
+database, e.g. `node test/game_test.mjs`. `npm test` runs them all except
+`ws_test.mjs`, a smoke test that needs `npm run dev` running.
 
 ### Settings
 

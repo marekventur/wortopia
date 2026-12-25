@@ -7,6 +7,7 @@
     "dev": "cross-env NODE_ENV=development PORT=3005 node server.js",
     "start": "node --import tsx/esm server.js",
     "typecheck": "react-router typegen && tsc -b",
+    "test": "bash test/run-all.sh",
     "pm2:start": "pm2 start ecosystem.config.cjs",
     "pm2:stop": "pm2 stop default-app",
     "pm2:restart": "pm2 restart default-app"
