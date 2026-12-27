@@ -61,6 +61,9 @@ Boards are derived from a secret that the server makes on its first start and
 keeps in `board-secret`, next to the database. There is nothing to configure.
 Development and tests use a fixed one instead, so their boards are repeatable.
 
+A board with fewer than 30 words is dealt again, up to four times. The result is
+stored, so a round keeps its board through restarts and word syncs.
+
 ## Deployment
 
 Pushing to `main` deploys (`.github/workflows/deploy.yml`). `deploy.sh` uploads
