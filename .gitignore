@@ -5,6 +5,9 @@ node_modules/
 build/
 .react-router/
 
+# Browser test output
+test-results/
+
 # Data
 data/*.db
 data/*.db-wal
