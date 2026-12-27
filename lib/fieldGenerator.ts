@@ -1,12 +1,36 @@
+import crypto from "crypto";
+import { boardSecret } from "./boardSecret.js";
 import { DISTRIBUTION } from "./gameConfig.js";
 
-// Linear Congruential Generator — Numerical Recipes constants.
-// Good enough for non-cryptographic shuffling; no external dependency.
-function lcg(seed: number) {
-  let s = seed >>> 0;
-  return () => {
-    s = (Math.imul(1664525, s) + 1013904223) >>> 0;
-    return s / 0x100000000;
+/**
+ * A stream of random integers that is fixed by the server's secret, the round
+ * and the size: HMAC-SHA256 over a counter, read 32 bits at a time.
+ */
+function boardRandom(roundId: number, size: number) {
+  const key = boardSecret();
+  let block = Buffer.alloc(0);
+  let offset = 0;
+  let counter = 0;
+
+  function nextUint32(): number {
+    if (offset >= block.length) {
+      block = crypto
+        .createHmac("sha256", key)
+        .update(`board:${roundId}:${size}:${counter++}`)
+        .digest();
+      offset = 0;
+    }
+    const value = block.readUInt32BE(offset);
+    offset += 4;
+    return value;
+  }
+
+  /** Uniform in [0, n). Values past the last full multiple of n are redrawn. */
+  return function below(n: number): number {
+    const limit = 2 ** 32 - (2 ** 32 % n);
+    let value = nextUint32();
+    while (value >= limit) value = nextUint32();
+    return value % n;
   };
 }
 
@@ -20,18 +44,16 @@ function buildLetterPool(): string[] {
 
 /**
  * Generates a field of `size²` uppercase letters for the given round.
- * Seed is `roundId * 10 + size` so 4×4 and 5×5 always differ.
- * Deterministic: same roundId → same field even after server restart.
+ * Deterministic for one server: same round and size → same field, even after a
+ * restart. Different sizes and different secrets give unrelated fields.
  */
 export function generateField(roundId: number, size: number): string {
-  const seed = roundId * 10 + size;
-  const rand = lcg(seed);
-
+  const below = boardRandom(roundId, size);
   const pool = buildLetterPool();
 
-  // Fisher-Yates shuffle — seeded
+  // Fisher-Yates shuffle, seeded
   for (let i = pool.length - 1; i > 0; i--) {
-    const j = Math.floor(rand() * (i + 1));
+    const j = below(i + 1);
     [pool[i], pool[j]] = [pool[j], pool[i]];
   }
 

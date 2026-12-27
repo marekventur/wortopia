@@ -511,6 +511,19 @@ assert(updates4.length === 1,  `No second update:4 during cooldown`);
 assert(ticks4[ticks4.length - 1].current_round.state === "cooldown", `Tick shows cooldown`);
 assert(ticks4[ticks4.length - 1].current_round.seconds_remaining === 20, `20s remaining at t=190s`);
 
+// Up to here round 1000 has run from its start into cooldown, and the server has
+// the next board ready. None of what it sends may contain it.
+{
+  const nextFields = [4, 5].map((size) => generateField(TEST_ROUND + 1, size));
+  const sent = JSON.stringify([
+    ticks4, updates4, ticks5, updates5,
+    gs2.getInitialPayload(4), gs2.getInitialPayload(5),
+    gs2.getLastRound(4), gs2.getLastRound(5),
+  ]);
+  assert(sent.includes(generateField(TEST_ROUND, 4)), `Payloads contain the current field`);
+  assert(!nextFields.some((f) => sent.includes(f)), `No payload contains the next round's field`);
+}
+
 // ── cooldown → new round transition ───────────────────────────────────────────
 info("Testing cooldown → new round transition (t=210s)…");
 
