@@ -57,6 +57,10 @@ to spielwoerter.de only happen with `NODE_ENV=production`.
 | `GCS_BACKUP_CREDENTIALS`, `GCS_BACKUP_BUCKET` | Nightly database backup to Google Cloud Storage (production only) |
 | `DATABASE_PATH` | Database file, default `data/app.db` |
 
+Boards are derived from a secret that the server makes on its first start and
+keeps in `board-secret`, next to the database. There is nothing to configure.
+Development and tests use a fixed one instead, so their boards are repeatable.
+
 ## Deployment
 
 Pushing to `main` deploys (`.github/workflows/deploy.yml`). `deploy.sh` uploads
