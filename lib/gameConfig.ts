@@ -6,6 +6,10 @@ export type GameSize = (typeof SIZES)[number];
 
 export const MIN_WORD_LENGTH: Record<GameSize, number> = { 4: 3, 5: 4 };
 
+/** A board with fewer words than this is dealt again, at most until MAX_DEALS. */
+export const MIN_BOARD_WORDS = 30;
+export const MAX_DEALS = 5;
+
 // Q has weight 0 — never appears on the field, no QU logic needed
 export const DISTRIBUTION: Record<string, number> = {
   A: 21, B: 6,  C: 12, D: 18, E: 48, F: 6,  G: 9,  H: 15,

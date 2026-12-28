@@ -67,6 +67,7 @@ const vite = await createServer({
 
 // Load modules
 const { generateField }    = await vite.ssrLoadModule("./lib/fieldGenerator.ts");
+const { getBoard }         = await vite.ssrLoadModule("./lib/boards.ts");
 const { fieldContains, fieldToGrid } = await vite.ssrLoadModule("./lib/fieldContains.ts");
 const { computeValidWords } = await vite.ssrLoadModule("./lib/fieldWords.ts");
 const { getRoundId, getRoundTime, getRoundPhase, getSecondsRemaining, buildResults } =
@@ -107,8 +108,8 @@ info(`Words in DB: ${wordCount}`);
 
 // Generate current field to find testable words
 const roundId = getRoundId();
-const field4  = generateField(roundId, 4);
-const field5  = generateField(roundId, 5);
+const field4  = getBoard(roundId, 4).field;
+const field5  = getBoard(roundId, 5).field;
 info(`Round ${roundId} — 4×4 field: ${field4}`);
 info(`Round ${roundId} — 5×5 field: ${field5}`);
 
@@ -514,13 +515,13 @@ assert(ticks4[ticks4.length - 1].current_round.seconds_remaining === 20, `20s re
 // Up to here round 1000 has run from its start into cooldown, and the server has
 // the next board ready. None of what it sends may contain it.
 {
-  const nextFields = [4, 5].map((size) => generateField(TEST_ROUND + 1, size));
+  const nextFields = [4, 5].map((size) => getBoard(TEST_ROUND + 1, size).field);
   const sent = JSON.stringify([
     ticks4, updates4, ticks5, updates5,
     gs2.getInitialPayload(4), gs2.getInitialPayload(5),
     gs2.getLastRound(4), gs2.getLastRound(5),
   ]);
-  assert(sent.includes(generateField(TEST_ROUND, 4)), `Payloads contain the current field`);
+  assert(sent.includes(getBoard(TEST_ROUND, 4).field), `Payloads contain the current field`);
   assert(!nextFields.some((f) => sent.includes(f)), `No payload contains the next round's field`);
 }
 
@@ -553,10 +554,9 @@ assert(roundTransitionUpdate.current_round.field !== ticks4[0].current_round.fie
   `New round has a different field`);
 
 // Verify field is deterministic for new round
-const { generateField: gf } = await vite.ssrLoadModule("./lib/fieldGenerator.ts");
-const expectedNextField = gf(TEST_ROUND + 1, 4);
+const expectedNextField = getBoard(TEST_ROUND + 1, 4).field;
 assert(roundTransitionUpdate.current_round.field === expectedNextField,
-  `New round field matches generateField(${TEST_ROUND + 1}, 4)`);
+  `New round field is the stored board of round ${TEST_ROUND + 1}`);
 
 // ── Repeated cooldown ticks don't re-emit update ──────────────────────────────
 info("Verifying no double-fire on repeated cooldown entry…");

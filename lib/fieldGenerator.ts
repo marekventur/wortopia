@@ -3,11 +3,12 @@ import { boardSecret } from "./boardSecret.js";
 import { DISTRIBUTION } from "./gameConfig.js";
 
 /**
- * A stream of random integers that is fixed by the server's secret, the round
- * and the size: HMAC-SHA256 over a counter, read 32 bits at a time.
+ * A stream of random integers that is fixed by the server's secret, the round,
+ * the size and the deal: HMAC-SHA256 over a counter, read 32 bits at a time.
  */
-function boardRandom(roundId: number, size: number) {
+function boardRandom(roundId: number, size: number, attempt: number) {
   const key = boardSecret();
+  const name = attempt === 0 ? `board:${roundId}:${size}` : `board:${roundId}:${size}:again${attempt}`;
   let block = Buffer.alloc(0);
   let offset = 0;
   let counter = 0;
@@ -16,7 +17,7 @@ function boardRandom(roundId: number, size: number) {
     if (offset >= block.length) {
       block = crypto
         .createHmac("sha256", key)
-        .update(`board:${roundId}:${size}:${counter++}`)
+        .update(`${name}:${counter++}`)
         .digest();
       offset = 0;
     }
@@ -45,10 +46,12 @@ function buildLetterPool(): string[] {
 /**
  * Generates a field of `size²` uppercase letters for the given round.
  * Deterministic for one server: same round and size → same field, even after a
- * restart. Different sizes and different secrets give unrelated fields.
+ * restart. Different sizes, attempts and secrets give unrelated fields.
+ *
+ * This is one deal, not necessarily the board of the round: see lib/boards.ts.
  */
-export function generateField(roundId: number, size: number): string {
-  const below = boardRandom(roundId, size);
+export function generateField(roundId: number, size: number, attempt = 0): string {
+  const below = boardRandom(roundId, size, attempt);
   const pool = buildLetterPool();
 
   // Fisher-Yates shuffle, seeded

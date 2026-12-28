@@ -158,6 +158,16 @@ const SCHEMA = `
   CREATE INDEX IF NOT EXISTS chat_messages_created_at
     ON chat_messages (created_at);
 
+  -- The board of each recent round, so that it stays the same through restarts
+  -- and word syncs (lib/boards.ts). Holds the next round's board too: never
+  -- send anything from here to a client.
+  CREATE TABLE IF NOT EXISTS boards (
+    round_id INTEGER NOT NULL,
+    size     INTEGER NOT NULL,
+    field    TEXT    NOT NULL,
+    PRIMARY KEY (round_id, size)
+  ) WITHOUT ROWID;
+
   CREATE TABLE IF NOT EXISTS round_guesses (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     round_id   INTEGER NOT NULL,

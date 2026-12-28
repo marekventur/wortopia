@@ -1,7 +1,6 @@
 import { EventEmitter } from "events";
 import { getDb } from "./db.js";
-import { generateField } from "./fieldGenerator.js";
-import { computeValidWords } from "./fieldWords.js";
+import { getBoard, prepareBoard } from "./boards.js";
 import { setMaxListenersForConnections } from "./eventLimits.js";
 import {
   getRoundPhase,
@@ -123,19 +122,15 @@ export class GameServer extends EventEmitter {
     const roundTime = this.currentRoundTime();
 
     for (const size of SIZES) {
-      const currentField = generateField(roundId, size);
-      const currentValidWords = computeValidWords(currentField, size);
-
       const nextRoundId = roundId + 1;
-      const nextField = generateField(nextRoundId, size);
-      const nextValidWords = computeValidWords(nextField, size);
+      const current = getBoard(roundId, size);
+      const next = getBoard(nextRoundId, size);
 
       const phase = getRoundPhase(roundTime);
 
       // Populate lastRound from the previous round's DB data on startup
       const prevRoundId = roundId - 1;
-      const prevField = generateField(prevRoundId, size);
-      const prevValidWords = computeValidWords(prevField, size);
+      const { field: prevField, validWords: prevValidWords } = getBoard(prevRoundId, size);
       const prevGuesses = this.loadGuesses(prevRoundId, size);
       const lastRound: LastRoundPayload | null =
         prevValidWords.size > 0
@@ -148,8 +143,8 @@ export class GameServer extends EventEmitter {
           : null;
 
       this.state.set(size, {
-        current: { roundId, field: currentField, validWords: currentValidWords },
-        next: { roundId: nextRoundId, field: nextField, validWords: nextValidWords },
+        current: { roundId, ...current },
+        next: { roundId: nextRoundId, ...next },
         computingRoundId: null,
         prevRoundId: roundId,
         prevPhase: phase,
@@ -195,9 +190,7 @@ export class GameServer extends EventEmitter {
         s.current = s.next;
       } else {
         // next wasn't ready (shouldn't normally happen); compute synchronously
-        const field = generateField(roundId, size);
-        const validWords = computeValidWords(field, size);
-        s.current = { roundId, field, validWords };
+        s.current = { roundId, ...getBoard(roundId, size) };
       }
       s.next = null;
 
@@ -283,12 +276,15 @@ export class GameServer extends EventEmitter {
 
     s.computingRoundId = nextRoundId;
     try {
-      const field = generateField(nextRoundId, size);
-      const validWords = await Promise.resolve(computeValidWords(field, size));
+      // In the background, so the update for this round goes out first.
+      const { field, validWords } = await prepareBoard(nextRoundId, size);
       s.next = { roundId: nextRoundId, field, validWords };
       console.log(
         `[GameServer] Pre-computed round ${nextRoundId} size ${size}: ${validWords.size} valid words`,
       );
+    } catch (err) {
+      // Not fatal: tick() gets the board itself if it isn't there in time.
+      console.error(`[GameServer] Preparing round ${nextRoundId} size ${size} failed:`, err);
     } finally {
       if (s.computingRoundId === nextRoundId) s.computingRoundId = null;
     }

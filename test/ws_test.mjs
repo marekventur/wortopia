@@ -41,17 +41,17 @@ function section(t){ console.log(`\n${C.bold}${C.cyan}══ ${t} ══${C.rese
 let passed = 0; let failed = 0;
 function assert(cond, msg) { if (cond) { ok(msg); passed++; } else { fail(msg); passed++; } }
 
-// Load field generator to know which words to guess
+// Load the stored boards to know which words to guess
 const vite = await createServer({ root: ROOT, server: { middlewareMode: true }, logLevel: "silent" });
-const { generateField }   = await vite.ssrLoadModule("./lib/fieldGenerator.ts");
+const { getBoard }        = await vite.ssrLoadModule("./lib/boards.ts");
 const { fieldContains, fieldToGrid } = await vite.ssrLoadModule("./lib/fieldContains.ts");
 const { getRoundId, getRoundTime, getRoundPhase } = await vite.ssrLoadModule("./lib/gameState.ts");
 const { getDb }           = await vite.ssrLoadModule("./lib/db.ts");
 await vite.close();
 
 const roundId = getRoundId();
-const field4  = generateField(roundId, 4);
-const field5  = generateField(roundId, 5);
+const field4  = getBoard(roundId, 4).field;
+const field5  = getBoard(roundId, 5).field;
 
 // Find words already in DB that are valid on the field
 function findValidWordsOnField(field, size, db, minLen) {
