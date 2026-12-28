@@ -34,10 +34,15 @@ has nothing to score until the word list has synced from spielwoerter.de.
 | `npm run start` | Run the production server |
 | `npm run typecheck` | Route types + type check |
 | `npm test` | Every test suite (CI runs this before each deploy) |
+| `npm run test:browser` | Plays real rounds in a browser (CI runs this on pull requests) |
 
 Tests live in `test/` and run with plain Node, each against its own throwaway
 database, e.g. `node test/game_test.mjs`. `npm test` runs them all except
 `ws_test.mjs`, a smoke test that needs `npm run dev` running.
+
+The browser tests in `test/browser/` start the production build on a temporary
+database, with a game clock that only moves when a test moves it. They need
+`npm run build` and, once, `npx playwright install chromium`.
 
 ### Settings
 

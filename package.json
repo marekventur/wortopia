@@ -8,6 +8,7 @@
     "start": "node --import tsx/esm server.js",
     "typecheck": "react-router typegen && tsc -b",
     "test": "bash test/run-all.sh",
+    "test:browser": "playwright test",
     "pm2:start": "pm2 start ecosystem.config.cjs",
     "pm2:stop": "pm2 stop default-app",
     "pm2:restart": "pm2 restart default-app"
@@ -36,6 +37,7 @@
     "zustand": "^5.0.12"
   },
   "devDependencies": {
+    "@playwright/test": "1.64.1",
     "@react-router/dev": "^7.18.7",
     "@tailwindcss/vite": "^4.1.13",
     "@types/bcryptjs": "^2.4.6",

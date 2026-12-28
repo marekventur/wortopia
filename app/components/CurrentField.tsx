@@ -71,7 +71,15 @@ export default function CurrentField() {
   }, [lastGuessResult?.ts]);
 
 
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  // Also in state, so the touch listeners below follow the canvas itself. It is
+  // a new element after every lost connection, and with only the ref to go by,
+  // the board stayed dead to fingers for the rest of the round.
+  const [canvasEl, setCanvasEl] = useState<HTMLCanvasElement | null>(null);
+  const attachCanvas = useCallback((el: HTMLCanvasElement | null) => {
+    canvasRef.current = el;
+    setCanvasEl(el);
+  }, []);
   // Kept as well as focused on mount: clicking anything else — the rotate
   // button above all — takes the caret out of the word box, and a player who is
   // three seconds into a round should never have to click back into it.
@@ -282,7 +290,7 @@ export default function CurrentField() {
   // --- Touch events ---
 
   useEffect(() => {
-    const canvas = canvasRef.current;
+    const canvas = canvasEl;
     if (!canvas) return;
 
     const onTouchStart = (e: TouchEvent) => {
@@ -326,7 +334,7 @@ export default function CurrentField() {
       canvas.removeEventListener('touchmove', onTouchMove);
       canvas.removeEventListener('touchend', onTouchEnd);
     };
-  }, [swipeStart, swipeMove, swipeEnd]);
+  }, [canvasEl, swipeStart, swipeMove, swipeEnd]);
 
   // --- Mouse event handlers ---
 
@@ -455,7 +463,7 @@ export default function CurrentField() {
           <div className={`giant-cross hidden-md hidden-lg${crossHighlight ? ' highlight' : ''}`}>✗</div>
 
           <canvas
-            ref={canvasRef}
+            ref={attachCanvas}
             width={DIMENSION}
             height={DIMENSION}
             onMouseDown={handleMouseDown}
