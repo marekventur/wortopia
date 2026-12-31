@@ -2,15 +2,28 @@ import { getDb } from "./db.js";
 
 const CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000; // every 6 hours
 
+/** How long chat messages are kept. Players only ever see the last hour. */
+const CHAT_RETENTION_DAYS = 60;
+
+/** Deletes chat messages past their retention. */
+function deleteOldChat(): void {
+  const deleted = getDb()
+    .prepare("DELETE FROM chat_messages WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)")
+    .run(`-${CHAT_RETENTION_DAYS} days`).changes;
+
+  if (deleted > 0) {
+    console.log(`[cleanup] Removed ${deleted} chat message(s) older than ${CHAT_RETENTION_DAYS} days`);
+  }
+}
+
 /**
- * Removes rows that are no longer usable:
+ * Removes rows that are no longer needed:
  *  - OTP codes past their 10-minute expiry (they are single-use and deleted on
  *    success, so anything left over is an abandoned or failed login attempt)
  *  - session rows past valid_until (sessions are rolling, so an expired row
  *    means genuinely inactive for SESSION_TTL_DAYS)
  *  - code send records older than the send limits look back
- *
- * Neither table is large today, but both only ever grew.
+ *  - chat messages older than CHAT_RETENTION_DAYS
  */
 export function runCleanup(): void {
   const db = getDb();
@@ -35,6 +48,8 @@ export function runCleanup(): void {
         `${sends} old code send record(s)`,
     );
   }
+
+  deleteOldChat();
 }
 
 export function scheduleCleanup(): void {
