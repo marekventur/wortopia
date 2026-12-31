@@ -133,9 +133,15 @@ try {
   const { FAILED_PER_ADDRESS_DAY } = await vite.ssrLoadModule("./lib/codeLimits.ts");
   db.prepare("DELETE FROM code_failures").run();
   const wrongFor = (c) => String((Number(c) + 1) % 1_000_000).padStart(6, "0");
+  // The limit on emails would stop this after five codes; out of the way here,
+  // so that it is the count of wrong codes being tested.
+  const freshStart = () => {
+    db.prepare("DELETE FROM email_codes WHERE email = ?").run(EMAIL);
+    db.prepare("DELETE FROM code_sends").run();
+  };
   let refusedAt = null;
   for (let round = 0; round < 10 && refusedAt === null; round++) {
-    db.prepare("DELETE FROM email_codes WHERE email = ?").run(EMAIL);
+    freshStart();
     await requestCode();
     for (let i = 0; i < 5; i++) {
       const r = await verify(wrongFor(row()?.code ?? "000000"));
@@ -147,7 +153,7 @@ try {
     refusedAt === FAILED_PER_ADDRESS_DAY.max,
     `refused at guess ${refusedAt}`,
   );
-  db.prepare("DELETE FROM email_codes WHERE email = ?").run(EMAIL);
+  freshStart();
   await requestCode();
   const right = await verify(row().code);
   check("even the right code is turned away", right.init?.status === 429, JSON.stringify(right.init));

@@ -263,9 +263,10 @@ const SCHEMA = `
     window_start TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   );
 
-  -- Every login code actually handed to Mailgun, which is what the send limits
-  -- in lib/codeLimits.ts count. A table rather than counters in memory, so a
-  -- restart (every deploy is one) does not hand an attacker a fresh allowance.
+  -- Every login code handed to Mailgun, plus those silently held back by the
+  -- daily cap: what the send limits in lib/codeLimits.ts count. A table rather
+  -- than counters in memory, so a restart (every deploy is one) does not hand an
+  -- attacker a fresh allowance.
   -- Only two days are ever needed; lib/cleanup.ts drops the rest, so the
   -- address-to-IP pairs here do not pile up.
   CREATE TABLE IF NOT EXISTS code_sends (
@@ -274,7 +275,7 @@ const SCHEMA = `
     -- Bucketed: an IPv4 address, or an IPv6 /64. NULL when the request did not
     -- come through Caddy.
     ip          TEXT,
-    -- No account had this address when the code was sent.
+    -- No account had this address when the code was requested.
     new_address INTEGER NOT NULL,
     sent_at     TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   );

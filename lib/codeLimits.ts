@@ -22,9 +22,14 @@ import { notify } from "./herald.js";
  *    those a day. Addresses that already have an account are not counted, so an
  *    attack on the cap cannot lock existing players out.
  *
- * A request that trips any of them is answered exactly as if the code had gone
- * out. Anything else would tell the person on the other end which addresses
- * have accounts — the same reason the form never says so in the first place.
+ * The first two are the same for every address, so the login page may say that
+ * one was reached and when codes go out again. The cap is not: it only holds
+ * back addresses without an account, so saying so would reveal which addresses
+ * have one. A request it stops is answered exactly as if the code had gone out.
+ *
+ * For that to hold, a request stopped by the cap also has to count towards the
+ * first two limits. Otherwise the sixth request would show the message for an
+ * address with an account, and never for one without.
  */
 export const PER_IP_SHORT = { max: 5, minutes: 15 };
 export const PER_IP_DAY = { max: 20, minutes: 24 * 60 };
@@ -41,38 +46,67 @@ export type CodeSend = {
 
 const since = (minutes: number) => `-${minutes} minutes`;
 
+export type SendBlock = {
+  /** For the log only. */
+  reason: string;
+  /** When codes go out again, or null when the page must not say anything. */
+  retryAt: Date | null;
+};
+
 /**
  * Which limit, if any, this send would break. Null means send it.
  *
- * Counts only codes that were actually emailed (code_sends), so a request that
- * was turned away does not use up anyone's allowance.
+ * A request turned away with a message does not use up anyone's allowance.
  */
-export function codeSendBlocked(db: Database.Database, send: CodeSend): string | null {
+export function codeSendBlocked(db: Database.Database, send: CodeSend): SendBlock | null {
   const count = (where: string, ...args: unknown[]) =>
     (db.prepare(`SELECT COUNT(*) AS c FROM code_sends WHERE ${where}`).get(...args) as { c: number }).c;
-  const within = "sent_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)";
 
-  if (send.ip) {
-    for (const limit of [PER_IP_SHORT, PER_IP_DAY]) {
-      if (count(`ip = ? AND ${within}`, send.ip, since(limit.minutes)) >= limit.max) {
-        return `IP ${send.ip} already had ${limit.max} code(s) in ${limit.minutes} minutes`;
-      }
-    }
-  }
+  // The limit is reached while its max-th newest send is still inside the
+  // window, and lifts the moment that one drops out.
+  const reached = (column: "ip" | "email", value: string, limit: { max: number; minutes: number }) => {
+    const row = db
+      .prepare(
+        `SELECT sent_at FROM code_sends
+         WHERE ${column} = ? AND sent_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)
+         ORDER BY sent_at DESC LIMIT 1 OFFSET ?`,
+      )
+      .get(value, since(limit.minutes), limit.max - 1) as { sent_at: string } | undefined;
+    if (!row) return [];
+    const who = column === "ip" ? `IP ${value}` : "address";
+    return [{
+      reason: `${who} already had ${limit.max} code(s) in ${limit.minutes} minutes`,
+      retryAt: new Date(new Date(row.sent_at).getTime() + limit.minutes * 60_000),
+    }];
+  };
 
-  if (count(`email = ? AND ${within}`, send.email, since(PER_ADDRESS_DAY.minutes)) >= PER_ADDRESS_DAY.max) {
-    return `address already had ${PER_ADDRESS_DAY.max} code(s) in 24 hours`;
+  const blocks = [
+    ...(send.ip ? [...reached("ip", send.ip, PER_IP_SHORT), ...reached("ip", send.ip, PER_IP_DAY)] : []),
+    ...reached("email", send.email, PER_ADDRESS_DAY),
+  ];
+  if (blocks.length > 0) {
+    // Several can hold at once; codes go out again when the last one lifts.
+    return blocks.reduce((a, b) => (b.retryAt > a.retryAt ? b : a));
   }
 
   if (!send.hasAccount && count("new_address = 1 AND sent_at >= date('now')") >= NEW_ADDRESSES_PER_DAY) {
     alertNewAddressCapOncePerDay(db);
-    return `daily cap of ${NEW_ADDRESSES_PER_DAY} codes to addresses without an account reached`;
+    return {
+      reason: `daily cap of ${NEW_ADDRESSES_PER_DAY} codes to addresses without an account reached`,
+      retryAt: null,
+    };
   }
 
   return null;
 }
 
-/** Call in the same tick as codeSendBlocked(), so two requests cannot both squeeze under a limit. */
+/**
+ * Counts a request towards the limits: every one that is answered as if a code
+ * had gone out, whether it did or was stopped by the cap.
+ *
+ * Call in the same tick as codeSendBlocked(), so two requests cannot both
+ * squeeze under a limit.
+ */
 export function recordCodeSend(db: Database.Database, send: CodeSend): void {
   db.prepare("INSERT INTO code_sends (email, ip, new_address) VALUES (?, ?, ?)").run(
     send.email,
@@ -146,4 +180,14 @@ export function verifyBlocked(db: Database.Database, email: string, ip: string |
 export function recordVerifyFailure(db: Database.Database, email: string, ip: string | null): void {
   db.prepare("INSERT INTO code_failures (email, ip) VALUES (?, ?)").run(email, ip);
   db.prepare("DELETE FROM code_failures WHERE failed_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-2 days')").run();
+}
+
+/** "heute ab 14:05 Uhr" or "morgen ab 06:23 Uhr", in German time. No limit lasts longer than a day. */
+export function formatRetryAt(retryAt: Date, now = new Date()): string {
+  const timeZone = "Europe/Berlin";
+  // Rounded up: at the minute shown, it has to work.
+  const at = new Date(Math.ceil(retryAt.getTime() / 60_000) * 60_000);
+  const day = (d: Date) => d.toLocaleDateString("de-DE", { timeZone });
+  const time = at.toLocaleTimeString("de-DE", { timeZone, hour: "2-digit", minute: "2-digit" });
+  return `${day(at) === day(now) ? "heute" : "morgen"} ab ${time} Uhr`;
 }

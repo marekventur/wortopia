@@ -5,7 +5,7 @@ import { expiryMinutes, maskEmail } from "../../lib/auth.js";
 import { sendOtpEmail } from "../../lib/mailgun.js";
 import { getDb } from "../../lib/db.js";
 import { clientIp, ipBucket } from "../../lib/clientIp.js";
-import { codeSendBlocked, recordCodeSend } from "../../lib/codeLimits.js";
+import { codeSendBlocked, formatRetryAt, recordCodeSend } from "../../lib/codeLimits.js";
 
 const RATE_LIMIT_SECONDS = 60;
 /** Counted from the last time the code was emailed, not from when it was made. */
@@ -81,21 +81,39 @@ export async function action({ request }: Route.ActionArgs) {
     }
   }
 
-  // The longer limits (per IP, per address per day, and the daily cap on new
-  // addresses) are decided here but only acted on at the very end. Everything
-  // in between — issuing the code, moving sent_at — happens either way, so a
-  // request that was held back leaves the same trace as one that went out: the
-  // next press inside the minute is told to wait in both cases, and the
-  // response says nothing about which it was. Checked and recorded with no
-  // await in between, so concurrent requests cannot both slip under a limit.
+  const stillValid = existing !== undefined && new Date(existing.expires_at).getTime() > Date.now();
+
+  // The longer limits. Checked and recorded with no await in between, so
+  // concurrent requests cannot both slip under a limit.
   const ip = clientIp(request);
   const hasAccount =
     db.prepare("SELECT 1 FROM user_emails WHERE email = ? LIMIT 1").get(email) !== undefined;
   const send = { email, ip: ip ? ipBucket(ip) : null, hasAccount };
   const blocked = codeSendBlocked(db, send);
-  if (!blocked) recordCodeSend(db, send);
 
-  const stillValid = existing !== undefined && new Date(existing.expires_at).getTime() > Date.now();
+  // Per IP or per address: say so, and change nothing. In particular no new
+  // code, which nobody would ever receive.
+  if (blocked?.retryAt) {
+    console.warn(`[auth] ${maskEmail(email)} code NOT emailed: ${blocked.reason}`);
+    return data(
+      {
+        error:
+          "Es wurden zu viele Codes angefordert. Einen neuen Code bekommst du " +
+          `${formatRetryAt(blocked.retryAt)}.` +
+          (stillValid ? " Der zuletzt gesendete Code gilt noch." : ""),
+        // Lets the page still offer the field to type that code into.
+        codeStillValid: stillValid,
+      },
+      { status: 429 },
+    );
+  }
+
+  // The daily cap on new addresses is only acted on at the very end. Everything
+  // in between — counting the request, issuing the code, moving sent_at —
+  // happens either way, so a request it holds back cannot be told from one that
+  // went out, now or on any later press (see lib/codeLimits.ts).
+  recordCodeSend(db, send);
+
   const expiresAt = expiryMinutes(CODE_TTL_MINUTES);
   let code: string;
 
@@ -144,7 +162,7 @@ export async function action({ request }: Route.ActionArgs) {
   }
 
   if (blocked) {
-    console.warn(`[auth] ${maskEmail(email)} code NOT emailed: ${blocked}`);
+    console.warn(`[auth] ${maskEmail(email)} code NOT emailed: ${blocked.reason}`);
   } else {
     // Not awaited. Mailgun takes a few hundred milliseconds to answer, and a
     // held-back request returns at once, so waiting here would let anyone tell

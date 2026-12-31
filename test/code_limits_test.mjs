@@ -2,10 +2,10 @@
  * Limits on emailing login codes: per IP, per address per day, and the daily
  * cap on addresses with no account.
  *
- * What matters beyond "the limit trips" is that a held-back request is
- * indistinguishable from one that went out — same response, same effect on the
- * one-a-minute limit — since anything else tells a bot which addresses have
- * accounts. Runs standalone against a throwaway database, driving the route
+ * What matters beyond "the limit trips": the page says when codes go out again,
+ * but never in a way that tells a bot which addresses have accounts. So a
+ * request held back by the cap, which only affects addresses without one, must
+ * be indistinguishable from one that went out. Runs standalone against a throwaway database, driving the route
  * action directly (same pattern as login_code_test.mjs). No mail is sent:
  * NODE_ENV=test makes sendOtpEmail a no-op, and fetch is stubbed so a Herald
  * call would be counted rather than made.
@@ -102,6 +102,9 @@ try {
     db.prepare("DELETE FROM code_cap_alerts").run();
     warnings.length = 0;
   };
+  const rewindMinuteLimit = () => db.prepare("UPDATE email_codes SET sent_at = '2020-01-01T00:00:00.000Z'").run();
+  /** Whether exactly this many requests were held back since the last reset. */
+  const notEmailed = (count) => warnings.filter(w => w.includes("NOT emailed")).length === count;
   const shape = (res) => JSON.stringify({ status: res.init?.status ?? 200, data: res.data });
 
   // ---------------------------------------------------------------- client IP
@@ -131,14 +134,13 @@ try {
   const IP = "198.51.100.1";
   for (let i = 0; i < limits.PER_IP_SHORT.max; i++) await requestCode(players[i], IP);
   check("the first five are emailed", sends("ip = ?", IP) === 5, String(sends("ip = ?", IP)));
-  const real = await requestCode(players[20], "198.51.100.99");
   const held = await requestCode(players[5], IP);
-  check("the sixth gets the same answer as a real send", shape(held) === shape(real), `${shape(held)} vs ${shape(real)}`);
-  check("but is not emailed", sends("email = ?", players[5]) === 0);
-  check("a code is still issued for it, as for a real send", /^\d{6}$/.test(codeRow(players[5])?.code ?? ""));
+  check("the sixth is told so", held.init?.status === 429 && /zu viele Codes/.test(held.data.error), shape(held));
+  check("and is not emailed", sends("email = ?", players[5]) === 0);
+  check("no code is made that nobody will receive", codeRow(players[5]) === undefined);
+  const heldStranger = await requestCode("fremd@example.org", IP);
+  check("an address without an account gets the same answer", shape(heldStranger) === shape(held), shape(heldStranger));
   check("and a warning is logged", warnings.some(w => w.includes("NOT emailed") && w.includes(IP)), warnings.join(" | "));
-  const tooSoon = await requestCode(players[5], IP);
-  check("pressing again inside the minute: told to wait, as after a real send", tooSoon.init?.status === 429);
   await requestCode(players[6], "198.51.100.2");
   check("another IP is unaffected", sends("email = ?", players[6]) === 1);
   const sameV6 = ["2001:db8:1:2::1", "2001:db8:1:2::2", "2001:db8:1:2::3", "2001:db8:1:2::4", "2001:db8:1:2::5", "2001:db8:1:2:ffff::6"];
@@ -171,11 +173,29 @@ try {
   const code = codeRow(target).code;
   const sixth = await requestCode(target, "192.0.2.100");
   check("the sixth, from a fresh IP, is not", sends("email = ?", target) === 5);
-  check("answered as a resend, like any other press", sixth.data?.ok === true && sixth.data?.resent === true, shape(sixth));
+  check("it is told so, and that the last code still works", sixth.init?.status === 429 && sixth.data.codeStillValid === true && /gilt noch/.test(sixth.data.error), shape(sixth));
   check("the code in their inbox stays the code", codeRow(target).code === code);
-  rewind(24 * 60);
+  db.prepare("UPDATE email_codes SET expires_at = '2020-01-01T00:00:00.000Z' WHERE email = ?").run(target);
+  const expired = await requestCode(target, "192.0.2.100");
+  check("once it has expired, the page no longer says it works", expired.data.codeStillValid === false && !/gilt noch/.test(expired.data.error), shape(expired));
+  check("and it is not replaced by one that is never sent", codeRow(target).code === code);
+  // The first of the five went out 10 minutes ago, so that is what has to age out.
+  const { retryAt } = limits.codeSendBlocked(db, { email: target, ip: null, hasAccount: true });
+  const minutesLeft = (retryAt.getTime() - Date.now()) / 60_000;
+  check("the time given is when the first of the five is a day old", Math.abs(minutesLeft - (24 * 60 - 10)) < 0.5, String(minutesLeft));
+  check("and is in the message", expired.data.error.includes(limits.formatRetryAt(retryAt)), expired.data.error);
+  rewind(24 * 60 - 11);
   await requestCode(target, "192.0.2.101");
-  check("the next day it is emailed again", sends("email = ?", target) === 6);
+  check("a minute before that, still nothing", sends("email = ?", target) === 5);
+  rewind(1);
+  await requestCode(target, "192.0.2.101");
+  check("from then on it is emailed again", sends("email = ?", target) === 6);
+
+  console.log(`${C.bold}the time shown${C.reset}`);
+  const shown = (retry, now) => limits.formatRetryAt(new Date(retry), new Date(now));
+  check("later today, rounded up", shown("2026-12-31T13:04:01Z", "2026-12-31T12:50:00Z") === "heute ab 14:05 Uhr", shown("2026-12-31T13:04:01Z", "2026-12-31T12:50:00Z"));
+  check("tomorrow", shown("2027-01-01T05:22:14Z", "2026-12-31T13:00:00Z") === "morgen ab 06:23 Uhr");
+  check("German days, not UTC ones", shown("2026-07-01T22:30:00Z", "2026-07-01T21:00:00Z") === "morgen ab 00:30 Uhr");
 
   // ---------------------------------------------------------------- new addresses
   console.log(`${C.bold}global: ${limits.NEW_ADDRESSES_PER_DAY} new addresses a day${C.reset}`);
@@ -184,7 +204,7 @@ try {
   for (let i = 0; i < limits.NEW_ADDRESSES_PER_DAY; i++) await requestCode(stranger(i), `10.0.${i}.1`);
   check("the first 30 are emailed", sends("new_address = 1") === 30, String(sends("new_address = 1")));
   const realNew = await requestCode(stranger(100), "10.1.0.1");
-  check("the 31st is not", sends("email = ?", stranger(100)) === 0);
+  check("the 31st is not", notEmailed(1), warnings.join(" | "));
   check("answered like a first send", shape(realNew) === JSON.stringify({ status: 200, data: { ok: true, resent: false } }), shape(realNew));
   check("warning logged", warnings.some(w => w.includes("daily cap")), warnings.join(" | "));
   check("alert recorded for today", db.prepare("SELECT COUNT(*) c FROM code_cap_alerts WHERE day = date('now')").get().c === 1);
@@ -192,7 +212,35 @@ try {
   await requestCode(stranger(102), "10.1.0.3");
   check("only one alert however often it trips", db.prepare("SELECT COUNT(*) c FROM code_cap_alerts").get().c === 1);
   await requestCode(players[3], "10.1.0.4");
-  check("existing players still get their codes", sends("email = ?", players[3]) === 1);
+  check("existing players still get their codes", notEmailed(3));
+
+  console.log(`${C.bold}the cap does not give away who has an account${C.reset}`);
+  // The same presses for an address with an account and one without, while the
+  // cap holds: up to and past the limit per address, then the one per IP.
+  const answers = async (email, ip) => {
+    const seen = [];
+    for (let i = 0; i < limits.PER_ADDRESS_DAY.max + 1; i++) {
+      seen.push(shape(await requestCode(email, `${ip}.${i}`)));
+      seen.push(shape(await requestCode(email, `${ip}.${i}`)));
+      db.prepare("UPDATE email_codes SET sent_at = strftime('%Y-%m-%dT%H:%M:%fZ', sent_at, '-2 minutes')").run();
+    }
+    return seen;
+  };
+  // Times differ by the moment the presses were made, so compare without them.
+  const timeless = (seen) => seen.join("\n").replace(/(heute|morgen) ab \d\d:\d\d/g, "TIME");
+  const withAccount = timeless(await answers(players[7], "10.3.0"));
+  const without = timeless(await answers(stranger(300), "10.4.0"));
+  check("per address: the same answers throughout", withAccount === without, `${withAccount}\n--\n${without}`);
+  check("including the message at the end", without.includes("zu viele Codes"));
+  const probe = async (email, ip) => {
+    for (let i = 0; i < 4; i++) await requestCode(players[8 + i], ip);
+    await requestCode(email, ip);
+    return timeless([shape(await requestCode(players[20], ip))]);
+  };
+  const probeWith = await probe(players[14], "10.5.0.1");
+  rewindMinuteLimit();
+  const probeWithout = await probe(stranger(301), "10.5.0.2");
+  check("per IP: a held-back code counts like a sent one", probeWith === probeWithout && probeWithout.includes("zu viele Codes"), `${probeWith} vs ${probeWithout}`);
   check("no Herald call outside production", fetchCalls.length === 0, fetchCalls.join(", "));
 
   console.log(`${C.bold}the alert in production${C.reset}`);
@@ -218,13 +266,15 @@ try {
   console.log(`${C.bold}the counters survive a restart${C.reset}`);
   dbModule.closeDb();
   db = dbModule.getDb();
+  warnings.length = 0;
   await requestCode(stranger(103), "10.1.0.5");
-  check("still capped after reopening the database", sends("email = ?", stranger(103)) === 0);
+  check("still capped after reopening the database", notEmailed(1));
 
   console.log(`${C.bold}the cap is per UTC day${C.reset}`);
   db.prepare("UPDATE code_sends SET sent_at = strftime('%Y-%m-%dT%H:%M:%fZ', sent_at, '-1 day')").run();
+  warnings.length = 0;
   await requestCode(stranger(104), "10.1.0.6");
-  check("yesterday's sends no longer count", sends("email = ?", stranger(104)) === 1);
+  check("yesterday's sends no longer count", notEmailed(0));
 
   // ---------------------------------------------------------------- cleanup
   console.log(`${C.bold}cleanup${C.reset}`);
