@@ -502,6 +502,9 @@ export function getDb(): Database.Database {
     db = new Database(DB_PATH);
     db.pragma("journal_mode = WAL");
     db.pragma("foreign_keys = ON");
+    // Deleting a row normally only marks its space as free: the text stays
+    // readable in the file and in every backup. This overwrites it with zeros.
+    db.pragma("secure_delete = ON");
     // The daily word sync rewrites ~195k rows in one transaction, which grows
     // the WAL past the size of the database itself. Cap it so checkpoints give
     // the space back instead of leaving a permanently inflated file.
