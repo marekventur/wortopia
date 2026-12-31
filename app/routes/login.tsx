@@ -16,7 +16,7 @@ export async function loader({ request }: Route.LoaderArgs) {
 
 type Step =
   | { name: "email" }
-  | { name: "code"; email: string }
+  | { name: "code"; email: string; notice?: string }
   // Verified an address with no account behind it. Deliberately a stop rather
   // than a straight hand-off to registration: people coming back after a while
   // often try the wrong address, and silently offering them a new account is
@@ -35,11 +35,12 @@ export default function Login({ loaderData }: Route.ComponentProps) {
         <h2>Anmelden</h2>
 
         {step.name === "email" && (
-          <EmailStep onNext={(email) => setStep({ name: "code", email })} />
+          <EmailStep onNext={(email, notice) => setStep({ name: "code", email, notice })} />
         )}
         {step.name === "code" && (
           <CodeStep
             email={step.email}
+            notice={step.notice}
             onBack={() => setStep({ name: "email" })}
             onNewUser={(verifyToken) => setStep({ name: "confirm-new", email: step.email, verifyToken })}
           />
@@ -68,7 +69,7 @@ export default function Login({ loaderData }: Route.ComponentProps) {
   );
 }
 
-function EmailStep({ onNext }: { onNext: (email: string) => void }) {
+function EmailStep({ onNext }: { onNext: (email: string, notice?: string) => void }) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -80,7 +81,10 @@ function EmailStep({ onNext }: { onNext: (email: string) => void }) {
     try {
       const res = await fetch("/api/auth/request", { method: "POST", body: new FormData(e.currentTarget) });
       const json = await res.json();
-      if (!res.ok) {
+      if (json.codeStillValid) {
+        // No more emails for now, but the last code still works.
+        onNext(email, json.error);
+      } else if (!res.ok) {
         setError(json.error ?? "Fehler beim Senden des Codes.");
       } else {
         onNext(email);
@@ -132,19 +136,22 @@ const RESEND_COOLDOWN_SECONDS = 60;
 
 function CodeStep({
   email,
+  notice,
   onBack,
   onNewUser,
 }: {
   email: string;
+  notice?: string;
   onBack: () => void;
   onNewUser: (verifyToken: string) => void;
 }) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [resending, setResending] = useState(false);
-  const [resendMessage, setResendMessage] = useState<string | null>(null);
+  const [resendMessage, setResendMessage] = useState<string | null>(notice ?? null);
   // The code was just sent to get here, so the clock starts already running.
-  const [cooldown, setCooldown] = useState(RESEND_COOLDOWN_SECONDS);
+  // With a notice, nothing was sent.
+  const [cooldown, setCooldown] = useState(notice ? 0 : RESEND_COOLDOWN_SECONDS);
 
   useEffect(() => {
     if (cooldown <= 0) return;
